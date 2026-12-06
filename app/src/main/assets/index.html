@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Zoya's 3D Subway Runner</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Arial Black', sans-serif; }
+        canvas { display: block; }
+        #ui { position: fixed; top: 20px; left: 20px; color: white; font-size: 24px; pointer-events: none; text-shadow: 2px 2px 4px #000; }
+        #overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; flex-direction: column; justify-content: center; align-items: center; color: white; z-index: 100; text-align: center; }
+        button { padding: 15px 40px; font-size: 20px; background: #ffcc00; border: none; border-radius: 30px; cursor: pointer; font-weight: bold; margin-top: 20px; }
+        button:hover { background: #fff; }
+        .controls-info { font-size: 14px; margin-top: 15px; color: #ddd; }
+    </style>
+</head>
+<body>
+
+<div id="ui">Score: <span id="score">0</span></div>
+
+<div id="overlay">
+    <h1 id="title">SUBWAY RUNNER 3D</h1>
+    <p id="desc">Trains ke upar se koodo aur coins jama karo!</p>
+    <button id="startBtn">START GAME</button>
+    <div class="controls-info">Desktop: Arrow Keys / WASD<br>Mobile: Swipe Left/Right/Up/Down</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+let scene, camera, renderer, player, clock;
+let lane = 0; // -1, 0, 1
+const laneWidth = 3;
+let score = 0;
+let gameRunning = false;
+let objects = [];
+let speed = 0.4;
+let isJumping = false;
+let jumpV = 0;
+
+// Textures / Colors
+const COLORS = {
+    player: 0x00ffcc,
+    train: 0x333333,
+    coin: 0xffcc00,
+    ground: 0x222222,
+    light: 0xffffff
+};
+
+function init() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb); // Sky blue
+    scene.fog = new THREE.Fog(0x87ceeb, 20, 100);
+
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 5, 10);
+    camera.lookAt(0, 2, 0);
+
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    document.body.appendChild(renderer.domElement);
+
+    // Lights
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    dirLight.position.set(5, 10, 5);
+    scene.add(dirLight);
+
+    // Ground (Tracks)
+    const groundGeo = new THREE.PlaneGeometry(100, 1000);
+    const groundMat = new THREE.MeshStandardMaterial({ color: COLORS.ground });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+
+    // Track Lines
+    for (let i = -1; i <= 1; i++) {
+        const lineGeo = new THREE.PlaneGeometry(0.2, 1000);
+        const lineMat = new THREE.MeshBasicMaterial({ color: 0x555555 });
+        const line = new THREE.Mesh(lineGeo, lineMat);
+        line.rotation.x = -Math.PI / 2;
+        line.position.set(i * laneWidth, 0.01, 0);
+        scene.add(line);
+    }
+
+    // Player (A simple 3D Character model)
+    const playerGroup = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.2, 0.5), new THREE.MeshStandardMaterial({ color: COLORS.player }));
+    body.position.y = 0.6;
+    playerGroup.add(body);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial({ color: 0xffdbac }));
+    head.position.y = 1.45;
+    playerGroup.add(head);
+    player = playerGroup;
+    scene.add(player);
+
+    clock = new THREE.Clock();
+
+    window.addEventListener('resize', onWindowResize, false);
+    setupControls();
+    
+    document.getElementById('startBtn').addEventListener('click', startGame);
+}
+
+function startGame() {
+    document.getElementById('overlay').style.display = 'none';
+    score = 0;
+    speed = 0.4;
+    objects.forEach(obj => scene.remove(obj.mesh));
+    objects = [];
+    player.position.set(0, 0, 0);
+    lane = 0;
+    gameRunning = true;
+}
+
+function createObject() {
+    const type = Math.random() > 0.4 ? 'train' : 'coin';
+    const l = Math.floor(Math.random() * 3) - 1;
+    let mesh;
+
+    if (type === 'train') {
+        const height = Math.random() > 0.5 ? 3 : 1.5;
+        const geo = new THREE.BoxGeometry(2, height, 8);
+        const mat = new THREE.MeshStandardMaterial({ color: COLORS.train });
+        mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(l * laneWidth, height / 2, -100);
+    } else {
+        const geo = new THREE.CylinderGeometry(0.4, 0.4, 0.1, 16);
+        const mat = new THREE.MeshBasicMaterial({ color: COLORS.coin });
+        mesh = new THREE.Mesh(geo, mat);
+        mesh.rotation.x = Math.PI / 2;
+        mesh.position.set(l * laneWidth, 1, -100);
+    }
+
+    scene.add(mesh);
+    objects.push({ mesh, type, lane: l });
+}
+
+function setupControls() {
+    // Keyboard
+    window.addEventListener('keydown', (e) => {
+        if (!gameRunning) return;
+        if ((e.key === 'ArrowLeft' || e.key === 'a') && lane > -1) lane--;
+        if ((e.key === 'ArrowRight' || e.key === 'd') && lane < 1) lane++;
+        if ((e.key === 'ArrowUp' || e.key === 'w' || e.key === ' ') && !isJumping) {
+            isJumping = true;
+            jumpV = 0.25;
+        }
+        if ((e.key === 'ArrowDown' || e.key === 's')) {
+            // Quick fall or slide
+            if(isJumping) jumpV = -0.2;
+        }
+    });
+
+    // Mobile Swipe
+    let touchStartX = 0;
+    let touchStartY = 0;
+    window.addEventListener('touchstart', e => {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+    });
+    window.addEventListener('touchend', e => {
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        if (Math.abs(dx) > Math.abs(dy)) {
+            if (dx > 30 && lane < 1) lane++;
+            else if (dx < -30 && lane > -1) lane--;
+        } else {
+            if (dy < -30 && !isJumping) { isJumping = true; jumpV = 0.25; }
+        }
+    });
+}
+
+function onWindowResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+function update() {
+    if (!gameRunning) return;
+
+    // Player Lane movement
+    const targetX = lane * laneWidth;
+    player.position.x += (targetX - player.position.x) * 0.2;
+
+    // Jumping physics
+    if (isJumping) {
+        player.position.y += jumpV;
+        jumpV -= 0.015;
+        if (player.position.y <= 0) {
+            player.position.y = 0;
+            isJumping = false;
+        }
+    }
+
+    // Spawn objects
+    if (Math.random() < 0.03) createObject();
+
+    // Move objects
+    for (let i = objects.length - 1; i >= 0; i--) {
+        const obj = objects[i];
+        obj.mesh.position.z += speed;
+
+        // Collision detection
+        const pPos = player.position;
+        const oPos = obj.mesh.position;
+
+        if (Math.abs(pPos.z - oPos.z) < 1.5 && Math.abs(pPos.x - oPos.x) < 1.2) {
+            if (obj.type === 'coin') {
+                score += 10;
+                document.getElementById('score').innerText = score;
+                scene.remove(obj.mesh);
+                objects.splice(i, 1);
+                continue;
+            } else if (obj.type === 'train') {
+                // If player height is less than train height -> Crash
+                // Trains are usually box heights 1.5 (can jump over) or 3 (cannot)
+                const trainHeight = obj.mesh.geometry.parameters.height;
+                if (pPos.y < trainHeight - 0.2) {
+                    gameOver();
+                }
+            }
+        }
+
+        // Remove old objects
+        if (obj.mesh.position.z > 20) {
+            scene.remove(obj.mesh);
+            objects.splice(i, 1);
+        }
+    }
+
+    speed += 0.0001; // Accelerate
+    score += 1;
+    document.getElementById('score').innerText = Math.floor(score / 10);
+}
+
+function gameOver() {
+    gameRunning = false;
+    document.getElementById('title').innerText = "GAME OVER!";
+    document.getElementById('desc').innerText = "Score: " + Math.floor(score / 10);
+    document.getElementById('startBtn').innerText = "RETRY";
+    document.getElementById('overlay').style.display = 'flex';
+}
+
+function animate() {
+    requestAnimationFrame(animate);
+    update();
+    renderer.render(scene, camera);
+}
+
+init();
+animate();
+
+</script>
+</body>
+</html>
